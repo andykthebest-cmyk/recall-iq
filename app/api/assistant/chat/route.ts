@@ -15,6 +15,8 @@ const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3
 
 type MessageRow = { id: string; sender_type: string; body: string; created_at: string; is_internal: boolean }
 type TicketRow = { id: string; customer_id: string; conversation_id: string; ticket_number: number | string; subject: string; priority: string; status: string; created_at: string; updated_at: string }
+type VerifiedMemory = { id: string; type: string; text: string; sourceId: string }
+type VerifiedMemoryRow = { id: string; created_at: string }
 
 export async function POST(request: NextRequest) {
   if (!requireSameOrigin(request)) return jsonError('CSRF_REJECTED', 'The request origin could not be verified.', 403)
@@ -73,8 +75,6 @@ export async function POST(request: NextRequest) {
     // Gemini answering from the selected case. No unverified memory is ever used.
     // The Hindsight bank is one-per-customer and every recalled source is checked
     // against a non-internal message in this exact organisation/customer.
-    type VerifiedMemory = { id: string; type: string; text: string; sourceId: string }
-    type VerifiedMemoryRow = { id: string; created_at: string }
     const verifiedMemoryRows: VerifiedMemoryRow[] = []
     const verifiedMemories: VerifiedMemory[] = []
     const recallMode = getTenantMemoryRecallMode(
@@ -86,16 +86,16 @@ export async function POST(request: NextRequest) {
 
     if (recallMode === 'ready') {
       try {
-        const recalled = await recallCustomerMemories({ organisationId, customerId, query: message })
-        const memoryCandidates = recalled.flatMap((item) => {
+        const recalled = await recallCustomerMemories({ organizationId, customerId, query: message })
+        const memoryCandidates: VerifiedMemory[] = recalled.flatMap((item): VerifiedMemory[] => {
           if (!item || typeof item !== 'object' || Array.isArray(item)) return []
           const memory = item as Record<string, unknown>
           const context = typeof memory.context === 'string' ? memory.context : ''
-          const match = context.match(/^heilos:message:([0-9a-f-]{36})$/i)
-          if (!match || !UUID_PATTERN.test(match[1] ?? '') || typeof memory.id !== 'string' || !memory.id.trim()
+          const sourceId = context.match(/^heilos:message:([0-9a-f-]{36})$/i)?.[1]
+          if (!sourceId || !UUID_PATTERN.test(sourceId) || typeof memory.id !== 'string' || !memory.id.trim()
             || memory.id.length > 160 || typeof memory.text !== 'string' || !memory.text.trim()
             || typeof memory.type !== 'string' || !['world', 'experience', 'observation'].includes(memory.type)) return []
-          return [{ id: memory.id, type: memory.type, text: memory.text.slice(0, 1_500), sourceId: match[1] }]
+          return [{ id: memory.id, type: memory.type, text: memory.text.slice(0, 1_500), sourceId }]
         }).slice(0, 20)
         const memorySourceIds = [...new Set(memoryCandidates.map((item) => item.sourceId))]
         if (memorySourceIds.length) {
@@ -105,8 +105,8 @@ export async function POST(request: NextRequest) {
           if (verification.error) throw new Error('HINDSIGHT_PROVENANCE_UNAVAILABLE')
           verifiedMemoryRows.push(...((verification.data ?? []) as VerifiedMemoryRow[]))
         }
-        const verifiedMemoryIds = new Set(verifiedMemoryRows.map((row) => row.id))
-        verifiedMemories.push(...memoryCandidates.filter((item) => verifiedMemoryIds.has(item.sourceId)))
+        const verifiedIds = new Set(verifiedMemoryRows.map((row) => row.id))
+        verifiedMemories.push(...memoryCandidates.filter((item) => verifiedIds.has(item.sourceId)))
         memoryRecallStatus = 'available'
       } catch (cause) {
         // Log only an allowlisted category; never log the customer prompt,
